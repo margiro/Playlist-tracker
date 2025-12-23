@@ -3,10 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Gestor de Playlist - Marcos</title>
+    <title>Gestor de Playlist </title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <link rel="icon" type="image/png" href="icono.png">
     <link rel="apple-touch-icon" href="icono.png">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         :root {
             --primary: #2563eb;
@@ -44,6 +44,18 @@
         .btn-success { background-color: var(--success); color: white; }
         .btn-outline { border: 1px solid #ccc; background: white; color: #333; }
         .btn-icon { padding: 4px 8px; font-size: 1.1em; background: transparent; }
+        
+        /* Botón específico para sumar escuchas */
+        .btn-plus {
+            background-color: #dbeafe; 
+            color: #1e40af;
+            padding: 2px 8px;
+            font-size: 0.8rem;
+            margin-left: 8px;
+            border-radius: 12px;
+            font-weight: bold;
+        }
+        .btn-plus:hover { background-color: #bfdbfe; }
 
         input, select { padding: 8px; border: 1px solid #cbd5e1; border-radius: 4px; margin-right: 10px; margin-bottom: 10px; }
         label { display: block; font-size: 0.85em; color: #64748b; margin-bottom: 4px; }
@@ -58,7 +70,7 @@
         .chart-container { position: relative; height: 300px; width: 100%; }
         .stats { display: flex; justify-content: space-between; font-size: 0.9em; color: #64748b; margin-bottom: 10px; }
 
-        /* Estilos del Modal (Ventana Emergente) */
+        /* Estilos del Modal */
         .modal {
             display: none; 
             position: fixed; z-index: 1000; left: 0; top: 0;
@@ -158,7 +170,7 @@
 <script>
     let songsData = [];
     let myChart = null;
-    let editingIndex = null; // Variable para saber qué índice estamos editando
+    let editingIndex = null; 
 
     window.onload = function() {
         document.getElementById('inputFecha').valueAsDate = new Date();
@@ -204,6 +216,13 @@
         document.getElementById('inputCancion').value = '';
     }
 
+    // NUEVA FUNCIÓN: Sumar 1 a Escuchas
+    function addOneEscucha(index) {
+        let current = parseFloat(songsData[index].Escuchas) || 0;
+        songsData[index].Escuchas = current + 1;
+        saveAndRender();
+    }
+
     function markAsExit(index) {
         const today = new Date().toISOString().split('T')[0];
         songsData[index].fecha_salida = today;
@@ -218,17 +237,15 @@
         }
     }
 
-    // --- Funciones del Modal de Edición ---
+    // --- Modal ---
 
     function openEditModal(originalIndex) {
         editingIndex = originalIndex;
         const song = songsData[originalIndex];
-
         document.getElementById('editCancion').value = song.cancion;
         document.getElementById('editFechaEntrada').value = song.fecha_entrada;
         document.getElementById('editFechaSalida').value = song.fecha_salida || '';
         document.getElementById('editEscuchas').value = song.Escuchas;
-
         document.getElementById('editModal').style.display = 'flex';
     }
 
@@ -239,7 +256,6 @@
 
     function saveEdit() {
         if (editingIndex === null) return;
-
         const cancion = document.getElementById('editCancion').value;
         const entrada = document.getElementById('editFechaEntrada').value;
         const salida = document.getElementById('editFechaSalida').value;
@@ -247,13 +263,11 @@
 
         if (!cancion || !entrada) { alert("Nombre y Fecha de Entrada son obligatorios"); return; }
 
-        // Actualizamos objeto
         songsData[editingIndex].cancion = cancion;
         songsData[editingIndex].fecha_entrada = entrada;
         songsData[editingIndex].fecha_salida = salida;
         songsData[editingIndex].Escuchas = parseFloat(escuchas) || 0;
 
-        // Recalcular días si hay fecha de salida
         if (salida) {
             songsData[editingIndex].dias_en_playlist = calculateDays(entrada, salida);
         } else {
@@ -264,7 +278,6 @@
         saveAndRender();
     }
 
-    // Cierra modal si clicas fuera
     window.onclick = function(event) {
         const modal = document.getElementById('editModal');
         if (event.target == modal) closeModal();
@@ -288,7 +301,6 @@
         tbody.innerHTML = '';
         const activeSet = new Set(getActiveSongs()); 
         
-        // Mapeamos para preservar el índice original tras el reverse
         const displayData = songsData.map((item, idx) => ({ item, idx })).reverse();
 
         displayData.forEach(({ item, idx }) => {
@@ -301,7 +313,10 @@
                 <td>${item.fecha_entrada}</td>
                 <td>${item.fecha_salida || '-'}</td>
                 <td>${item.dias_en_playlist || '-'}</td>
-                <td>${item.Escuchas}</td>
+                <td>
+                    ${item.Escuchas} 
+                    <button onclick="addOneEscucha(${idx})" class="btn-plus" title="Sumar 1 escucha">+1</button>
+                </td>
                 <td>
                     ${!item.fecha_salida ? 
                         `<button title="Dar Salida Hoy" onclick="markAsExit(${idx})" class="btn-success btn-icon">🏁</button>` : ''
@@ -317,7 +332,6 @@
     function updateChart() {
         const activeSongs = getActiveSongs();
         const ctx = document.getElementById('listenChart').getContext('2d');
-        
         if (myChart) myChart.destroy();
 
         myChart = new Chart(ctx, {
