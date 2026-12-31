@@ -30,7 +30,7 @@
 
         h1, h2, h3 { color: #0f172a; margin-top: 0; }
 
-        .container { display: grid; gap: 20px; }
+        .container { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
         .card { background: var(--card); padding: 20px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
 
         .actions-bar { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
@@ -63,12 +63,29 @@
         table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.9rem; }
         th, td { text-align: left; padding: 10px; border-bottom: 1px solid #e2e8f0; }
         th { background-color: #f1f5f9; font-weight: 600; }
+        td:not(:first-child) { white-space: nowrap; }
         
         .active-row { border-left: 4px solid var(--success); background-color: #f0fdf4; }
         .inactive-row { opacity: 0.7; }
 
         .chart-container { position: relative; height: 300px; width: 100%; }
         .stats { display: flex; justify-content: space-between; font-size: 0.9em; color: #64748b; margin-bottom: 10px; }
+
+        .notice { background: #fef3c7; color: #92400e; padding: 10px 14px; border-radius: 6px; font-size: 0.9em; }
+        .hint { color: #64748b; font-size: 0.85em; margin: 0 0 12px; line-height: 1.4; }
+        [hidden] { display: none !important; }
+
+        /* Probabilidad de salir */
+        .odds-controls { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin-bottom: 14px; font-size: 0.9em; }
+        .odds-controls label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 1em; color: var(--text); }
+        .odds-controls input, .odds-controls select { margin: 0; }
+        .odds-list { list-style: none; margin: 0 0 10px; padding: 0; }
+        .odds-list li { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid #e2e8f0; font-size: 0.9rem; }
+        .odds-list small { color: #64748b; margin-left: 6px; white-space: nowrap; }
+        .odds-list strong { font-variant-numeric: tabular-nums; }
+        .odds-bar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: #e2e8f0; overflow: hidden; }
+        .odds-bar span { display: block; height: 100%; background: var(--warning); }
+        #searchInput { width: 100%; box-sizing: border-box; margin: 0; }
 
         /* Estilos del Modal */
         .modal {
@@ -112,9 +129,33 @@
             </div>
         </div>
 
+        <div id="countNotice" class="notice" hidden></div>
+
+        <div class="card" id="oddsCard" hidden>
+            <h2>¿Quién sale el domingo?</h2>
+            <p class="hint" id="oddsSummary"></p>
+            <div class="odds-controls">
+                <label>Salen
+                    <select id="exitCount" onchange="renderAll()">
+                        <option value="auto">según historial</option>
+                        <option value="1">1 canción</option>
+                        <option value="2">2 canciones</option>
+                        <option value="3">3 canciones</option>
+                    </select>
+                </label>
+                <label id="playedTodayLabel"><input type="checkbox" id="playedToday" onchange="setPlaysToday(this.checked ? 1 : 0); renderAll()"> La canción de hoy ya ha sonado</label>
+                <label id="sundayCountLabel">Canciones que han sonado hoy
+                    <input type="number" id="sundayCount" min="0" max="25" style="width: 60px;" onchange="setPlaysToday(this.value); renderAll()">
+                </label>
+            </div>
+            <ul class="odds-list" id="oddsList"></ul>
+            <button id="oddsToggle" class="btn-outline" onclick="showAllOdds = !showAllOdds; renderAll()"></button>
+        </div>
+
         <div class="card">
-            <h2>Escuchas (Top 25 Activas)</h2>
+            <h2>Escuchas (canciones activas)</h2>
             <div class="chart-container"><canvas id="listenChart"></canvas></div>
+            <p class="hint" id="chartError" hidden>No se ha podido cargar el gráfico (necesita conexión a internet).</p>
         </div>
 
         <div class="card">
@@ -123,6 +164,7 @@
                 <span id="activeSongsCount" style="color: var(--success); font-weight:bold;">Activas: 0</span>
             </div>
             <h2>Listado Completo</h2>
+            <input type="search" id="searchInput" placeholder="Buscar canción..." aria-label="Buscar canción" oninput="renderTable()">
             <div style="overflow-x: auto;">
                 <table id="dataTable">
                     <thead>
@@ -132,6 +174,7 @@
                             <th>Salida</th>
                             <th>Días</th>
                             <th>Escuchas</th>
+                            <th>Sale el domingo</th>
                             <th>Acciones</th>
                         </tr>
                     </thead>
@@ -171,22 +214,69 @@
     let songsData = [];
     let myChart = null;
     let editingIndex = null; 
+    let showAllOdds = false;
+    let odds = null;          // resultado de computeOdds() para el día de hoy
+    let renderedDay = null;
+
+    const PLAYLIST_SIZE = 25;
+    const MAX_EXITS = 3;
+    const WEEK_PLAYS = 6;                        // una canción al día de lunes a sábado
+    const SUNDAY_PLAYS = [[6, 0.5], [7, 0.5]];   // el domingo suenan 6 o 7 (con qué probabilidad)
 
     window.onload = function() {
-        document.getElementById('inputFecha').valueAsDate = new Date();
+        document.getElementById('inputFecha').value = todayISO();
         const storedData = localStorage.getItem('playlistData');
         if (storedData) {
             songsData = JSON.parse(storedData);
-            renderAll();
+            archiveOldSongs();
         }
+        renderAll();
         document.getElementById('csvFileInput').addEventListener('change', handleFileSelect, false);
+        // Si la app se queda abierta, recalcula al cambiar de día
+        const refreshIfNewDay = () => { if (!document.hidden && todayISO() !== renderedDay) renderAll(); };
+        document.addEventListener('visibilitychange', refreshIfNewDay);
+        setInterval(refreshIfNewDay, 60 * 1000);
     };
+
+    // --- Fechas (siempre en hora local, como 'AAAA-MM-DD') ---
+
+    function toISO(date) {
+        return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    }
+    function todayISO() { return toISO(new Date()); }
+    function addDays(iso, days) {
+        const d = new Date(iso + 'T12:00:00');
+        d.setDate(d.getDate() + days);
+        return toISO(d);
+    }
+    function weekday(iso) { return new Date(iso + 'T12:00:00').getDay(); } // 0 = domingo
+
+    function escapeHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
 
     // --- Lógica de Negocio ---
 
+    function hasExit(song) { return !!(song.fecha_salida && song.fecha_salida.trim()); }
+
     function getActiveSongs() {
-        const noExitDate = songsData.filter(s => !s.fecha_salida || s.fecha_salida.trim() === '');
-        return noExitDate.slice(-25);
+        return songsData.filter(s => !hasExit(s) && !s.archivada);
+    }
+
+    // Las canciones antiguas salieron sin que se apuntara la fecha. Se archivan una sola vez,
+    // para que nunca vuelvan a contar como activas al dar salida a otras.
+    function archiveOldSongs() {
+        if (songsData.some(s => 'archivada' in s)) return;
+        const exits = songsData.filter(hasExit).map(s => s.fecha_salida).sort();
+        const lastExit = exits[exits.length - 1];
+        // Si el último cambio está a medias (salidas sin sus entradas), hay menos de 25 activas
+        const pending = lastExit
+            ? exits.filter(d => d === lastExit).length - songsData.filter(s => s.fecha_entrada >= lastExit).length
+            : 0;
+        const active = songsData.filter(s => !hasExit(s)).slice(-(PLAYLIST_SIZE - Math.min(MAX_EXITS, Math.max(0, pending))));
+        const activeSet = new Set(active);
+        songsData.forEach(s => { s.archivada = !hasExit(s) && !activeSet.has(s); });
+        localStorage.setItem('playlistData', JSON.stringify(songsData));
     }
 
     function calculateDays(startStr, endStr) {
@@ -194,12 +284,150 @@
         const start = new Date(startStr);
         const end = new Date(endStr);
         if (isNaN(start) || isNaN(end)) return '';
-        const diffTime = Math.abs(end - start);
+        const diffTime = end - start;
+        if (diffTime < 0) return '';
         return Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
     }
 
+    // --- Probabilidad de salir el domingo ---
+    // De lunes a sábado suena una canción al azar cada día. El domingo salen las que tienen más
+    // escuchas (si hay empate, la más antigua), entran las nuevas y después suenan 6 o 7 sin repetir.
+    // Las escuchas de la playlist completa no se cuentan.
+
+    function songKey(song) { return song.cancion + '|' + song.fecha_entrada; }
+    function getPlaysToday() {
+        const saved = JSON.parse(localStorage.getItem('playlistToday') || 'null');
+        return saved && saved.date === todayISO() ? saved : { date: todayISO(), count: 0, songs: [] };
+    }
+    function setPlaysToday(value) {
+        const today = getPlaysToday();
+        today.count = Math.max(0, Math.floor(Number(value)) || 0);
+        today.songs = today.songs.slice(0, today.count);
+        localStorage.setItem('playlistToday', JSON.stringify(today));
+    }
+    function recordPlay(song) {
+        const today = getPlaysToday();
+        today.count++;
+        today.songs.push(songKey(song));
+        localStorage.setItem('playlistToday', JSON.stringify(today));
+    }
+
+    // Próximo cambio y cuántas canciones quedan por sonar antes.
+    // sundayLeft: opciones [cuántas, probabilidad] para lo que queda de este domingo, ya hecho el cambio
+    function nextChange() {
+        const today = todayISO();
+        const wd = weekday(today);
+        const lastSunday = addDays(today, -wd);
+        const lastChange = songsData.reduce((max, s) => {
+            const d = hasExit(s) && s.fecha_salida > s.fecha_entrada ? s.fecha_salida : s.fecha_entrada;
+            return d <= today && d > max ? d : max;
+        }, '');
+        // A veces el cambio se hace el lunes o el martes: hasta entonces sigue pendiente
+        if (wd <= 2 && lastChange < addDays(lastSunday, -1)) {
+            return { sunday: lastSunday, weekLeft: 0, sundayLeft: [[0, 1]], pending: true };
+        }
+        const played = getPlaysToday().count;
+        return {
+            sunday: addDays(lastSunday, 7),
+            weekLeft: wd === 0 ? WEEK_PLAYS : 7 - wd - (played ? 1 : 0),
+            sundayLeft: wd === 0 ? SUNDAY_PLAYS.map(([n, p]) => [Math.max(0, n - played), p]) : [[0, 1]],
+            pending: false
+        };
+    }
+
+    // Con qué frecuencia han salido 1, 2 o 3 canciones
+    function exitCountWeights() {
+        const choice = document.getElementById('exitCount').value;
+        if (choice !== 'auto') return [1, 2, 3].map(k => k === Number(choice) ? 1 : 0);
+        const perDate = {};
+        songsData.filter(hasExit).forEach(s => { perDate[s.fecha_salida] = (perDate[s.fecha_salida] || 0) + 1; });
+        const counts = [1, 2, 3].map(k => Object.values(perDate).filter(n => n === k).length);
+        const total = counts.reduce((a, b) => a + b, 0);
+        return total ? counts.map(c => c / total) : [1 / 3, 1 / 3, 1 / 3];
+    }
+
+    // Cálculo exacto. Devuelve, para cada canción, la probabilidad de estar entre las k primeras (k = 1, 2, 3).
+    // Recorre los repartos posibles de las escuchas que faltan, contando cuántas canciones quedan por delante.
+    // songs va de más antigua a más nueva; playedToday marca las que ya no pueden sonar este domingo.
+    function rankProbabilities(songs, weekLeft, sundayLeft) {
+        const fact = [1];
+        for (let i = 1; i <= Math.max(weekLeft, PLAYLIST_SIZE); i++) fact[i] = fact[i - 1] * i;
+        const weekScale = fact[weekLeft] / Math.pow(songs.length, weekLeft);
+
+        const available = songs.filter(s => !s.playedToday).length;
+        const options = sundayLeft.map(([n, p]) => [Math.min(n, available), p]);
+        const maxSunday = Math.max(...options.map(([n]) => n));
+        const combinations = n => { let c = 1; for (let i = 1; i <= n; i++) c = c * (available - n + i) / i; return c; };
+
+        const B = MAX_EXITS + 1;
+        const size = (maxSunday + 1) * (weekLeft + 1) * B;
+        const at = (sun, week, b) => (sun * (weekLeft + 1) + week) * B + b;
+
+        return songs.map((me, i) => {
+            const ahead = new Array(B).fill(0); // ahead[b]: probabilidad de tener b canciones por delante
+            for (let mine = 0; mine <= weekLeft + 1; mine++) {
+                let state = new Float64Array(size);
+                if (mine <= weekLeft) state[at(0, mine, 0)] = 1 / fact[mine];
+                if (mine >= 1 && maxSunday && !me.playedToday) state[at(1, mine - 1, 0)] = 1 / fact[mine - 1];
+                const total = me.plays + mine;
+
+                songs.forEach((other, j) => {
+                    if (j === i) return;
+                    const next = new Float64Array(size);
+                    const canSunday = other.playedToday ? 0 : 1;
+                    for (let sun = 0; sun <= maxSunday; sun++) for (let week = 0; week <= weekLeft; week++) for (let b = 0; b < B; b++) {
+                        const p = state[at(sun, week, b)];
+                        if (!p) continue;
+                        for (let x = 0; x <= canSunday && sun + x <= maxSunday; x++) for (let y = 0; week + y <= weekLeft; y++) {
+                            const theirs = other.plays + x + y;
+                            const beatsMe = theirs > total || (theirs === total && j < i); // j < i: más antigua
+                            next[at(sun + x, week + y, beatsMe && b < MAX_EXITS ? b + 1 : b)] += p / fact[y];
+                        }
+                    }
+                    state = next;
+                });
+                for (const [n, p] of options) {
+                    const scale = p * weekScale / combinations(n);
+                    for (let b = 0; b < B; b++) ahead[b] += state[at(n, weekLeft, b)] * scale;
+                }
+            }
+            let acc = 0;
+            return [1, 2, 3].map(k => (acc += ahead[k - 1]));
+        });
+    }
+
+    function computeOdds() {
+        const today = getPlaysToday();
+        const active = getActiveSongs()
+            .map(item => ({
+                item,
+                idx: songsData.indexOf(item),
+                plays: parseFloat(item.Escuchas) || 0,
+                playedToday: today.songs.includes(songKey(item))
+            }))
+            .sort((a, b) => a.item.fecha_entrada.localeCompare(b.item.fecha_entrada) || a.idx - b.idx);
+        const change = nextChange();
+        const weights = exitCountWeights();
+        const ranks = rankProbabilities(active, change.weekLeft, change.sundayLeft);
+        const bySong = new Map();
+        active.forEach((s, i) => {
+            const p = ranks[i].reduce((sum, r, k) => sum + r * weights[k], 0);
+            bySong.set(s.item, Math.min(1, Math.max(0, p)));
+        });
+        return { ...change, weights, bySong };
+    }
+
+    function formatPercent(p) {
+        const pct = p * 100;
+        if (pct < 1e-9) return '0%';
+        if (pct < 0.1) return '<0,1%';
+        if (pct > 100 - 1e-9) return '100%';
+        if (pct > 99.9) return '>99,9%';
+        return pct.toFixed(1).replace('.', ',') + '%';
+    }
+
     function addSong() {
-        const cancion = document.getElementById('inputCancion').value;
+        const cancion = document.getElementById('inputCancion').value.trim();
         const fecha = document.getElementById('inputFecha').value;
         const escuchas = document.getElementById('inputEscuchas').value;
 
@@ -210,7 +438,8 @@
             fecha_entrada: fecha,
             fecha_salida: '',
             dias_en_playlist: '',
-            Escuchas: parseFloat(escuchas) || 0
+            Escuchas: parseFloat(escuchas) || 0,
+            archivada: false
         });
         saveAndRender();
         document.getElementById('inputCancion').value = '';
@@ -220,11 +449,13 @@
     function addOneEscucha(index) {
         let current = parseFloat(songsData[index].Escuchas) || 0;
         songsData[index].Escuchas = current + 1;
+        recordPlay(songsData[index]);
         saveAndRender();
     }
 
     function markAsExit(index) {
-        const today = new Date().toISOString().split('T')[0];
+        const today = todayISO();
+        if (today < songsData[index].fecha_entrada) { alert("La fecha de entrada es posterior a hoy"); return; }
         songsData[index].fecha_salida = today;
         songsData[index].dias_en_playlist = calculateDays(songsData[index].fecha_entrada, today);
         saveAndRender();
@@ -256,12 +487,13 @@
 
     function saveEdit() {
         if (editingIndex === null) return;
-        const cancion = document.getElementById('editCancion').value;
+        const cancion = document.getElementById('editCancion').value.trim();
         const entrada = document.getElementById('editFechaEntrada').value;
         const salida = document.getElementById('editFechaSalida').value;
         const escuchas = document.getElementById('editEscuchas').value;
 
         if (!cancion || !entrada) { alert("Nombre y Fecha de Entrada son obligatorios"); return; }
+        if (salida && salida < entrada) { alert("La salida no puede ser anterior a la entrada"); return; }
 
         songsData[editingIndex].cancion = cancion;
         songsData[editingIndex].fecha_entrada = entrada;
@@ -269,6 +501,7 @@
         songsData[editingIndex].Escuchas = parseFloat(escuchas) || 0;
 
         if (salida) {
+            songsData[editingIndex].archivada = false;
             songsData[editingIndex].dias_en_playlist = calculateDays(entrada, salida);
         } else {
             songsData[editingIndex].dias_en_playlist = '';
@@ -291,34 +524,97 @@
     }
 
     function renderAll() {
+        renderedDay = todayISO();
+        odds = computeOdds();
+        updateStats();
+        renderOdds();
         renderTable();
         updateChart();
-        updateStats();
+    }
+
+    function renderOdds() {
+        const count = odds.bySong.size;
+        const notice = document.getElementById('countNotice');
+        notice.hidden = !songsData.length || count === PLAYLIST_SIZE;
+        notice.textContent = count > PLAYLIST_SIZE
+            ? `Hay ${count} canciones activas: falta dar salida a ${count - PLAYLIST_SIZE}.`
+            : `Hay ${count} canciones activas: faltan ${PLAYLIST_SIZE - count} para llegar a ${PLAYLIST_SIZE}.`;
+
+        document.getElementById('oddsCard').hidden = !count;
+        const isSunday = weekday(todayISO()) === 0;
+        const playsToday = getPlaysToday().count;
+        document.getElementById('playedToday').checked = playsToday > 0;
+        document.getElementById('playedTodayLabel').hidden = isSunday || odds.pending;
+        document.getElementById('sundayCount').value = playsToday;
+        document.getElementById('sundayCountLabel').hidden = !isSunday || odds.pending;
+        const date = new Date(odds.sunday + 'T12:00:00').toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' });
+        const remaining = n => n === 0 ? 'no queda ninguna canción por sonar'
+            : n === 1 ? 'queda 1 canción por sonar' : `quedan ${n} canciones por sonar`;
+        const sundayCounts = [...new Set(odds.sundayLeft.map(([n]) => n))];
+        const left = Math.max(...sundayCounts) > 0
+            ? `quedan ${sundayCounts.join(' o ')} por sonar hoy y ${odds.weekLeft} de lunes a sábado`
+            : remaining(odds.weekLeft);
+        let summary = odds.pending ? `Cambio del ${date} pendiente: ${left}.` : `Para el ${date}: ${left} antes del cambio.`;
+        if (document.getElementById('exitCount').value === 'auto') {
+            summary += ` Historial: sale 1 canción el ${Math.round(odds.weights[0] * 100)}% de las veces, 2 el ${Math.round(odds.weights[1] * 100)}% y 3 el ${Math.round(odds.weights[2] * 100)}%.`;
+        }
+        document.getElementById('oddsSummary').textContent = summary;
+
+        const sorted = [...odds.bySong].sort((a, b) => b[1] - a[1] || b[0].Escuchas - a[0].Escuchas);
+        const visible = showAllOdds ? sorted : sorted.slice(0, 8);
+        document.getElementById('oddsList').innerHTML = visible.map(([song, p]) => `
+            <li>
+                <span>${escapeHtml(song.cancion)}<small>${escapeHtml(song.Escuchas)} esc.</small></span>
+                <strong>${escapeHtml(formatPercent(p))}</strong>
+                <div class="odds-bar"><span style="width:${(p * 100).toFixed(1)}%"></span></div>
+            </li>`).join('');
+        const toggle = document.getElementById('oddsToggle');
+        toggle.hidden = count <= 8;
+        toggle.textContent = showAllOdds ? 'Ver menos' : `Ver las ${count}`;
+    }
+
+    // Días en la playlist: hasta la salida o, si sigue activa, hasta hoy
+    function daysInPlaylist(song) {
+        if (song.archivada) return '-';
+        const days = calculateDays(song.fecha_entrada, hasExit(song) ? song.fecha_salida : todayISO());
+        return days === '' ? '-' : days;
+    }
+
+    // Búsqueda sin distinguir mayúsculas, tildes ni tipo de apóstrofo
+    function normalizeText(text) {
+        return String(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’‘]/g, "'").toLowerCase();
     }
 
     function renderTable() {
         const tbody = document.getElementById('tableBody');
         tbody.innerHTML = '';
-        const activeSet = new Set(getActiveSongs()); 
-        
-        const displayData = songsData.map((item, idx) => ({ item, idx })).reverse();
+        const query = normalizeText(document.getElementById('searchInput').value.trim());
+
+        const displayData = songsData.map((item, idx) => ({ item, idx }))
+            .filter(({ item }) => normalizeText(item.cancion).includes(query)).reverse();
+
+        if (query && !displayData.length) {
+            tbody.innerHTML = '<tr><td colspan="7">Ninguna canción coincide con la búsqueda.</td></tr>';
+            return;
+        }
 
         displayData.forEach(({ item, idx }) => {
-            const isActive = activeSet.has(item);
+            const isActive = odds.bySong.has(item);
             const tr = document.createElement('tr');
             tr.className = isActive ? 'active-row' : 'inactive-row';
 
             tr.innerHTML = `
-                <td><strong>${item.cancion}</strong></td>
-                <td>${item.fecha_entrada}</td>
-                <td>${item.fecha_salida || '-'}</td>
-                <td>${item.dias_en_playlist || '-'}</td>
+                <td><strong>${escapeHtml(item.cancion)}</strong></td>
+                <td>${escapeHtml(item.fecha_entrada)}</td>
+                <td>${item.archivada ? 'sin fecha' : escapeHtml(item.fecha_salida || '-')}</td>
+                <td>${daysInPlaylist(item)}</td>
                 <td>
-                    ${item.Escuchas} 
+                    ${escapeHtml(item.Escuchas)} 
                     <button onclick="addOneEscucha(${idx})" class="btn-plus" title="Sumar 1 escucha">+1</button>
                 </td>
+                <td>${isActive ? escapeHtml(formatPercent(odds.bySong.get(item))) : '-'}</td>
                 <td>
-                    ${!item.fecha_salida ? 
+                    ${isActive ? 
                         `<button title="Dar Salida Hoy" onclick="markAsExit(${idx})" class="btn-success btn-icon">🏁</button>` : ''
                     }
                     <button title="Editar" onclick="openEditModal(${idx})" class="btn-outline btn-icon">✏️</button>
@@ -331,6 +627,10 @@
 
     function updateChart() {
         const activeSongs = getActiveSongs();
+        const chartReady = typeof Chart !== 'undefined';
+        document.getElementById('chartError').hidden = chartReady;
+        document.querySelector('.chart-container').hidden = !chartReady;
+        if (!chartReady) return;
         const ctx = document.getElementById('listenChart').getContext('2d');
         if (myChart) myChart.destroy();
 
@@ -356,16 +656,38 @@
 
     function updateStats() {
         document.getElementById('totalSongsCount').textContent = `Total Histórico: ${songsData.length}`;
-        document.getElementById('activeSongsCount').textContent = `Activas (Top 25): ${getActiveSongs().length}`;
+        document.getElementById('activeSongsCount').textContent = `Activas: ${getActiveSongs().length}`;
     }
 
     // --- CSV I/O ---
 
+    function csvField(value) {
+        const text = String(value ?? '').replace(/[\r\n]+/g, ' ');
+        return /[;"]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+    }
+
+    // Separa una línea por ";" respetando los que van dentro de "comillas"
+    function parseCSVLine(line) {
+        const fields = []; let field = ''; let quoted = false;
+        for (let i = 0; i < line.length; i++) {
+            const c = line[i];
+            if (quoted) {
+                if (c === '"' && line[i + 1] === '"') { field += '"'; i++; }
+                else if (c === '"') quoted = false;
+                else field += c;
+            } else if (c === '"' && field === '') quoted = true;
+            else if (c === ';') { fields.push(field); field = ''; }
+            else field += c;
+        }
+        fields.push(field);
+        return fields;
+    }
+
     function exportCSV() {
-        const headers = ["cancion", "fecha_entrada", "fecha_salida", "dias_en_playlist", "Escuchas"];
+        const headers = ["cancion", "fecha_entrada", "fecha_salida", "dias_en_playlist", "Escuchas", "archivada"];
         let csvContent = headers.join(";") + "\r\n";
         songsData.forEach(row => {
-            csvContent += `${row.cancion};${row.fecha_entrada};${row.fecha_salida};${row.dias_en_playlist};${row.Escuchas}\r\n`;
+            csvContent += [row.cancion, row.fecha_entrada, row.fecha_salida, row.dias_en_playlist, row.Escuchas, row.archivada ? 1 : ''].map(csvField).join(";") + "\r\n";
         });
         const url = URL.createObjectURL(new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }));
         const link = document.createElement("a");
@@ -382,15 +704,19 @@
         const reader = new FileReader();
         reader.onload = e => parseCSV(e.target.result);
         reader.readAsText(file);
+        evt.target.value = ''; // permite volver a elegir el mismo archivo
     }
 
     function parseCSV(text) {
-        const lines = text.trim().split(/\r\n|\n/);
+        const lines = text.replace(/^\uFEFF/, '').trim().split(/\r\n|\n/);
+        const hasArchived = parseCSVLine(lines[0])[5] === 'archivada';
         const result = [];
         for (let i = 1; i < lines.length; i++) {
-            const cols = lines[i].split(";");
+            const cols = parseCSVLine(lines[i]);
             if(cols.length < 2) continue;
+            const archived = hasArchived ? { archivada: cols[5] === '1' } : {};
             result.push({
+                ...archived,
                 cancion: cols[0],
                 fecha_entrada: cols[1],
                 fecha_salida: cols[2] || "",
@@ -398,7 +724,10 @@
                 Escuchas: parseFloat(cols[4]) || 0
             });
         }
+        if (!result.length) { alert("No he encontrado canciones en ese archivo."); return; }
+        if (songsData.length && !confirm(`Se reemplazarán tus ${songsData.length} canciones actuales por las ${result.length} del archivo. ¿Continuar?`)) return;
         songsData = result;
+        archiveOldSongs();
         saveAndRender();
         alert(`Importadas ${result.length} canciones.`);
     }
